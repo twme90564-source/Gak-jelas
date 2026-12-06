@@ -3,30 +3,32 @@ const { fetchApi } = require("@libs/fetch");
 const { load } = require("cheerio");
 const BASE_URL = "https://sakuranovel.id";
 
+const BLACKLIST = ["novel","light novel","web novel","tamat","genre","tags","bookmark","cari","request","home","beranda","login","register","daftar","search","kategori","all novel","ongoing","completed","bookmark","request"];
+
+function cleanTitle(t){
+  return t.replace(/^\d+[\.\s]*/, "").replace(/^\d+/, "").trim();
+}
+
 function parseList(body) {
   const $ = load(body);
+  // Buang menu, header, footer, sidebar dulu biar gak ikut ke-detect jadi novel
+  $("header, nav, footer, .nav, .navbar, .menu, .sidebar, .widget, .topbar").remove();
   const novels = [];
   const seen = new Set();
-  // Coba semua selector yang dipake tema WP novel Indo
-  const items = $(".bsx, .listupd .bs, article, .post, .utao, .list-item, .manga-card, .novel-item");
-  items.each((i, el) => {
+  // Cuma cari di area konten utama, bukan di seluruh halaman
+  const container = $(".listupd, #main, .content, main, .site-content, #content").first();
+  const scope = container.length ? container : $("body");
+  scope.find(".bsx, .listupd .bs, article, .post, .utao").each((i, el) => {
     const a = $(el).find("a").first();
-    const title = $(el).find("h2, h3, .title, .tt, a").first().text().trim();
+    let title = cleanTitle($(el).find("h2, h3, .title, .tt").first().text().trim() || a.text().trim());
     const cover = $(el).find("img").first().attr("src") || $(el).find("img").first().attr("data-src") || $(el).find("img").first().attr("data-lazy-src") || "";
     const path = a.attr("href") || "";
-    if (title && path && !seen.has(path)) { seen.add(path); novels.push({ name: title, path: path, cover: cover }); }
+    if (!title || !path) return;
+    if (BLACKLIST.includes(title.toLowerCase())) return;
+    if (!cover) return; // kalo gak ada cover, itu menu, bukan novel
+    if (title.length < 3 || title.length > 150) return;
+    if (!seen.has(path)) { seen.add(path); novels.push({ name: title, path: path, cover: cover }); }
   });
-  // Fallback: kalo masih 0, sapu semua link novel
-  if (novels.length === 0) {
-    $("a").each((i, el) => {
-      const href = $(el).attr("href") || "";
-      const title = $(el).text().trim();
-      const img = $(el).find("img").attr("src") || "";
-      if (href.includes("sakuranovel.id") && title.length > 2 && title.length < 120 && !href.includes("/page/") && !href.includes("?s=") && !href.includes("/category/") && !href.includes("/tag/")) {
-        if (!seen.has(href)) { seen.add(href); novels.push({ name: title, path: href, cover: img }); }
-      }
-    });
-  }
   return novels;
 }
 
@@ -51,7 +53,7 @@ async function parseNovel(novelPath) {
   $("a").each((i, el) => {
     const href = $(el).attr("href") || "";
     const title = $(el).text().trim();
-    if (href.includes("/chapter/") || href.includes("-chapter-") || href.includes("/bab-") || href.includes("/novel/") || href.includes("chapter")) {
+    if (href.includes("/chapter/") || href.includes("-chapter-") || href.includes("/bab-") || href.includes("chapter")) {
       if (title && title.length > 1 && title.length < 200) novel.chapters.push({ name: title, path: href });
     }
   });
@@ -63,7 +65,25 @@ async function parseChapter(chapterPath) {
   const result = await fetchApi(url);
   const body = await result.text();
   const $ = load(body);
-  return $(".entry-content").html() || $("article").html() || "";
+  $("script, style, nav, header, footer, .ads, iframe, .share, .nav-links").remove();
+  let content = "";
+  const selectors = [".entry-content",".epcontent","#content .entry-content",".post-content",".chapter-content",".read-content",".text-content","#reader",".novel-content",".content","article .entry",".ep-content","#chapter-content"];
+  for (const sel of selectors) {
+    const html = $(sel).html();
+    if (html && html.trim().length > 200) { content = html; break; }
+  }
+  if (!content) {
+    let paras = "";
+    $("p").each((i, el) => {
+      const t = $(el).text().trim();
+      if (t.length > 30) paras += "<p>" + $(el).html() + "</p>";
+    });
+    content = paras;
+  }
+  if (!content || content.length < 200) {
+    content = $("article").html() || $("main").html() || "";
+  }
+  return content;
 }
-const plugin = { id: "sakuranovel", name: "SakuraNovel", site: BASE_URL, version: "1.0.2", icon: "https://sakuranovel.id/favicon.ico", filters: {}, popularNovels, searchNovels, parseNovel, parseChapter };
+const plugin = { id: "sakuranovel", name: "SakuraNovel", site: BASE_URL, version: "1.0.4", icon: "https://sakuranovel.id/favicon.ico", filters: {}, popularNovels, searchNovels, parseNovel, parseChapter };
 exports.default = plugin;
