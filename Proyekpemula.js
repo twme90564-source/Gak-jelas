@@ -1,62 +1,71 @@
+const { fetchApi } = require('@libs/fetch');
+const { load } = require('cheerio');
+
 const BASE_URL = "https://sakuranovel.id";
 
-async function searchNovels(searchTerm) {
-  const res = await fetch(BASE_URL + "/?s=" + encodeURIComponent(searchTerm));
-  const html = await res.text();
-  const results = [];
-  const regex = /<a href="(https:\/\/sakuranovel\.id\/novel\/[^"]+)"[^>]*>.*?<img[^>]*src="([^"]+)"[^>]*>.*?<h2[^>]*>([^<]+)<\/h2>/gs;
-  let m;
-  while ((m = regex.exec(html)) !== null) {
-    results.push({ url: m[1], title: m[3].trim(), cover: m[2] });
-  }
-  return results;
+async function popularNovels(page) {
+  const url = BASE_URL + "/page/" + page + "/";
+  const result = await fetchApi(url);
+  const body = await result.text();
+  const $ = load(body);
+  const novels = [];
+  $("article").each((i, el) => {
+    const a = $(el).find("a").first();
+    const title = $(el).find("h2, h3").first().text().trim();
+    const cover = $(el).find("img").first().attr("src") || $(el).find("img").first().attr("data-src") || "";
+    const path = a.attr("href") || "";
+    if (title && path) {
+      novels.push({ name: title, path: path, cover: cover });
+    }
+  });
+  return novels;
 }
 
-async function getPopularNovels(page) {
-  if (!page) page = 1;
-  const res = await fetch(BASE_URL + "/page/" + page + "/");
-  const html = await res.text();
-  const results = [];
-  const regex = /<a href="(https:\/\/sakuranovel\.id\/novel\/[^"]+)"[^>]*>.*?<img[^>]*src="([^"]+)"[^>]*>.*?<h2[^>]*>([^<]+)<\/h2>/gs;
-  let m;
-  while ((m = regex.exec(html)) !== null) {
-    results.push({ url: m[1], title: m[3].trim(), cover: m[2] });
-  }
-  return results;
+async function searchNovels(searchTerm, page) {
+  const url = BASE_URL + "/?s=" + encodeURIComponent(searchTerm);
+  const result = await fetchApi(url);
+  const body = await result.text();
+  const $ = load(body);
+  const novels = [];
+  $("article").each((i, el) => {
+    const a = $(el).find("a").first();
+    const title = $(el).find("h2, h3").first().text().trim();
+    const cover = $(el).find("img").first().attr("src") || $(el).find("img").first().attr("data-src") || "";
+    const path = a.attr("href") || "";
+    if (title && path) {
+      novels.push({ name: title, path: path, cover: cover });
+    }
+  });
+  return novels;
 }
 
-async function getNovelDetails(url) {
-  const res = await fetch(url);
-  const html = await res.text();
-  const titleMatch = html.match(/<h1[^>]*>([^<]+)<\/h1>/);
-  const coverMatch = html.match(/<meta property="og:image" content="([^"]+)"/);
-  const descMatch = html.match(/<div class="[^"]*synopsis[^"]*"[^>]*>([\s\S]*?)<\/div>/);
-  return {
-    title: titleMatch ? titleMatch[1].trim() : "Sakura Novel",
-    cover: coverMatch ? coverMatch[1] : "",
-    description: descMatch ? descMatch[1].replace(/<[^>]+>/g, "").trim() : "",
+async function parseNovel(novelUrl) {
+  const result = await fetchApi(novelUrl);
+  const body = await result.text();
+  const $ = load(body);
+  const novel = {
+    name: $("h1").first().text().trim(),
+    cover: $('meta[property="og:image"]').attr("content") || "",
+    summary: $(".entry-content p").first().text().trim() || $("p").first().text().trim(),
+    author: "SakuraNovel",
+    genres: [],
+    status: "Ongoing",
     chapters: []
   };
-}
-
-async function getChapters(url) {
-  const res = await fetch(url);
-  const html = await res.text();
-  const results = [];
-  const regex = /<a href="(https:\/\/sakuranovel\.id\/[^"]+)"[^>]*>([^<]+)<\/a>/g;
-  let m;
-  while ((m = regex.exec(html)) !== null) {
-    if (m[1].includes("/chapter/") || m[1].includes("-chapter-")) {
-      results.push({ url: m[1], title: m[2].trim() });
+  $("a").each((i, el) => {
+    const href = $(el).attr("href") || "";
+    const title = $(el).text().trim();
+    if (href.includes("/chapter/") || href.includes("-chapter-") || href.includes("/bab-")) {
+      novel.chapters.push({ name: title, path: href });
     }
-  }
-  return results;
+  });
+  return novel;
 }
 
-async function getChapterContent(url) {
-  const res = await fetch(url);
-  const html = await res.text();
-  const match = html.match(/<div class="[^"]*content[^"]*"[^>]*>([\s\S]*?)<\/div>/);
-  if (!match) return "";
-  return match[1].replace(/<[^>]+>/g, "\n").trim();
+async function parseChapter(chapterUrl) {
+  const result = await fetchApi(chapterUrl);
+  const body = await result.text();
+  const $ = load(body);
+  const content = $(".entry-content").html() || $("article").html() || "";
+  return content;
 }
