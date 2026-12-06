@@ -1,14 +1,16 @@
 "use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+
 const { fetchApi } = require("@libs/fetch");
 const { load } = require("cheerio");
 const BASE_URL = "https://sakuranovel.id";
 
 const BLACKLIST = ["novel","light novel","web novel","tamat","genre","tags","bookmark","cari","request","home","beranda","login","register","daftar","search","kategori","all novel","ongoing","completed"];
-function cleanTitle(t){ return t.replace(/^\d+[\.\s]*/, "").trim(); }
+function cleanTitle(t) { return t.replace(/^\d+[\.\s]*/, "").trim(); }
 
 function parseList(body) {
   const $ = load(body);
-  $("header, nav, footer, .navbar, .menu, .topbar").remove();
+  $("header, nav, footer, aside, .sidebar, .navbar, .menu, .topbar").remove();
   const novels = [];
   const seen = new Set();
   const items = $(".bsx, .listupd .bs, article, .post, .utao, .list-item, .manga-card, .novel-item");
@@ -35,12 +37,14 @@ function parseList(body) {
   }
   return novels;
 }
+
 async function popularNovels(page) {
   const url = BASE_URL + "/page/" + page + "/";
   const result = await fetchApi(url);
   const body = await result.text();
   return parseList(body);
 }
+
 async function searchNovels(searchTerm, page) {
   const url = BASE_URL + "/?s=" + encodeURIComponent(searchTerm);
   const result = await fetchApi(url);
@@ -48,39 +52,70 @@ async function searchNovels(searchTerm, page) {
   return parseList(body);
 }
 
-// INI YANG DIBENERIN - URUTAN CHAPTER
 async function parseNovel(novelPath) {
   const url = novelPath.startsWith("http") ? novelPath : BASE_URL + novelPath;
   const result = await fetchApi(url);
   const body = await result.text();
   const $ = load(body);
-  const novel = { path: novelPath, name: $("h1").first().text().trim(), cover: $('meta[property="og:image"]').attr("content") || "", summary: $(".entry-content p").first().text().trim() || $("p").first().text().trim(), author: "SakuraNovel", genres: [], status: "Ongoing", chapters: [] };
-  $("a").each((i, el) => {
+
+  const novel = {
+    path: novelPath,
+    name: $("h1").first().text().trim(),
+    cover: $('meta[property="og:image"]').attr("content") || "",
+    summary: $(".entry-content p").first().text().trim() || $("p").first().text().trim(),
+    author: "SakuraNovel",
+    genres: [],
+    status: "Ongoing",
+    chapters: []
+  };
+
+  // Buang header, menu, sidebar, dan footer agar chapter novel lain tidak ikut tersedot
+  $("header, nav, footer, aside, .sidebar, .widget, .related, .recommended").remove();
+
+  // Prioritaskan wadah daftar chapter resmi jika tersedia
+  const container = $(".series-chapterlist, .eplister, .clstyle, #chapterlist, .list-chapter, .chapters");
+  const linkElements = container.length > 0 ? container.find("a") : $("a");
+
+  linkElements.each((i, el) => {
     const href = $(el).attr("href") || "";
-    const title = $(el).text().trim();
-    if (href.includes("/chapter/") || href.includes("-chapter-") || href.includes("/bab-") || href.includes("chapter")) {
-      if (title && title.length > 1 && title.length < 200) novel.chapters.push({ name: title, path: href });
+    const title = $(el).text().replace(/\s+/g, " ").trim();
+    const lower = (href + " " + title).toLowerCase();
+    if (
+      lower.includes("chapter") ||
+      lower.includes("/bab-") ||
+      lower.includes("prolog")
+    ) {
+      if (title && title.length > 1 && title.length < 200) {
+        novel.chapters.push({ name: title, path: href });
+      }
     }
   });
-  // Hapus duplikat dulu
-  novel.chapters = novel.chapters.filter((v,i,a)=>a.findIndex(t=>t.path===v.path)===i);
-  // Balik urutan: dari yang paling baru -> jadi yang paling lama dulu (Ch 1 di atas)
+
+  novel.chapters = novel.chapters.filter((v, i, a) => a.findIndex(t => t.path === v.path) === i);
   novel.chapters.reverse();
-  // Urutin beneran pake angka Vol & Ch biar Vol 1 Ch 1 paling atas, Vol 2 Ch 10 paling bawah
-  novel.chapters.sort((a,b) => {
-    const getNum = (str, regex) => {
+
+  const hasVol = novel.chapters.some(c => /vol(?:ume)?[\s\.\-]*\d+/i.test(c.name + " " + c.path));
+
+  novel.chapters.sort((a, b) => {
+    const getNum = (str, regex, fallback) => {
       const m = str.match(regex);
-      return m ? parseFloat(m[1]) : 0;
+      return m ? parseFloat(m[1]) : fallback;
     };
-    const volA = getNum(a.name + " " + a.path, /vol(?:ume)?[\s\.\-]*(\d+)/i);
-    const volB = getNum(b.name + " " + b.path, /vol(?:ume)?[\s\.\-]*(\d+)/i);
+    const volFallback = hasVol ? 9999 : 0;
+    const volA = getNum(a.name + " " + a.path, /vol(?:ume)?[\s\.\-]*(\d+)/i, volFallback);
+    const volB = getNum(b.name + " " + b.path, /vol(?:ume)?[\s\.\-]*(\d+)/i, volFallback);
     if (volA !== volB) return volA - volB;
-    const chA = getNum(a.name + " " + a.path, /(?:chapter|ch|bab)[\s\.\-]*(\d+(\.\d+)?)/i);
-    const chB = getNum(b.name + " " + b.path, /(?:chapter|ch|bab)[\s\.\-]*(\d+(\.\d+)?)/i);
+
+    const isPrologA = /prolog/i.test(a.name + " " + a.path);
+    const isPrologB = /prolog/i.test(b.name + " " + b.path);
+    const chA = isPrologA ? 0 : getNum(a.name + " " + a.path, /(?:chapter|ch|bab)[\s\.\-]*(\d+(?:\.\d+)?)/i, 0);
+    const chB = isPrologB ? 0 : getNum(b.name + " " + b.path, /(?:chapter|ch|bab)[\s\.\-]*(\d+(?:\.\d+)?)/i, 0);
     return chA - chB;
   });
+
   return novel;
 }
+
 async function parseChapter(chapterPath) {
   const url = chapterPath.startsWith("http") ? chapterPath : BASE_URL + chapterPath;
   const result = await fetchApi(url);
@@ -106,5 +141,18 @@ async function parseChapter(chapterPath) {
   }
   return content;
 }
-const plugin = { id: "sakuranovel", name: "SakuraNovel", site: BASE_URL, version: "1.0.6", icon: "https://sakuranovel.id/favicon.ico", filters: {}, popularNovels, searchNovels, parseNovel, parseChapter };
+
+const plugin = {
+  id: "sakuranovel",
+  name: "SakuraNovel",
+  site: BASE_URL,
+  version: "1.0.7",
+  icon: "https://sakuranovel.id/favicon.ico",
+  filters: {},
+  popularNovels,
+  searchNovels,
+  parseNovel,
+  parseChapter
+};
+
 exports.default = plugin;
